@@ -31,7 +31,7 @@ Import **750 college prospects** into Connected Franchise instead of 300, with t
 
 You need Madden NFL 25 (**BLUS31178**, disc version 01.00) added to RPCS3 as a game folder (not an ISO).
 
-1. Download **`madden25-draft-patch.exe`** from [Releases](../../releases).
+1. Download **[`madden25-draft-patch.exe`](https://github.com/ericfox5/madden25-ps3-draft-patch/releases/latest/download/madden25-draft-patch.exe)** (always the latest version; older ones are on [Releases](../../releases)).
 2. Close RPCS3.
 3. Put the exe in your RPCS3 folder (next to `rpcs3.exe`) and double-click it. You can also run it from anywhere and paste the RPCS3 folder when it asks.
 4. Press **1**, then Enter.
