@@ -15,7 +15,9 @@ Import **750 college prospects** into Connected Franchise instead of 300, with t
 
 </div>
 
-![Connected Franchise in Madden NFL 25 on RPCS3](docs/connected-franchise.png)
+| Draft board: Ty Pennington, QB, N. Arizona | Draft board: Eli Gillman, HB, Montana |
+|---|---|
+| ![Madden NFL 25 draft board with Ty Pennington from N. Arizona](docs/draft-board-qb.png) | ![Madden NFL 25 draft board with Eli Gillman from Montana](docs/draft-board-all.png) |
 
 ## What you get
 
