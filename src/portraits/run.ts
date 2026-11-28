@@ -10,14 +10,14 @@ import { createHash } from 'node:crypto';
 import { parseTdb, serializeTdb } from '../tdb/index.js';
 import { readEntry, relocateEntry } from '../archive.js';
 import { findTable, readSave, writeSave } from '../frtk.js';
-import { decodePng, framePortrait, toDds } from './image.js';
+import { decodePng, framePortrait, toDds, FRAMING_VERSION } from './image.js';
 import { ddsOf, readPack, setPortrait, writePack } from './pack.js';
 import { Espn, normName, normTeam, pool, TEAM_ALIASES, type Athlete } from './espn.js';
 import collegesJson from '../../data/colleges.json';
 
 const PACK_ENTRY = 56, MAX_ID = 8191;
 type Log = (s: string) => void;
-interface State { ids: Record<string, number>; written: Record<string, string> }
+interface State { ids: Record<string, number>; written: Record<string, string>; framing?: number }
 
 interface RosterSave { dir: string; tdb: ReturnType<typeof parseTdb>; rows: Array<{ i: number; first: string; last: string; team: string }> }
 interface FranchiseSave { dir: string; img: Buffer; base: number; heap: number; cap: number }
@@ -82,6 +82,8 @@ export async function runPortraits(o: { usrdir: string; savedata: string[]; back
   const dir = join(backupDir, 'portraits'); mkdirSync(dir, { recursive: true });
   const statePath = join(dir, 'state.json');
   const state: State = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { ids: {}, written: {} };
+  // photos converted with older framing are converted again (ids stay the same)
+  if (state.framing !== FRAMING_VERSION) { for (const k of Object.keys(state.written)) if (!k.startsWith('custom:')) delete state.written[k]; state.framing = FRAMING_VERSION; }
   // downloads are cached outside the RPCS3 folder (often synced): %LOCALAPPDATA%/madden25-draft-patch/portrait-cache
   const espn = new Espn(join(process.env.LOCALAPPDATA ?? dir, ...(process.env.LOCALAPPDATA ? ['madden25-draft-patch', 'portrait-cache'] : ['cache'])));
   const boot = join(usrdir, 'QKL_BOOT.AST');
@@ -102,16 +104,23 @@ export async function runPortraits(o: { usrdir: string; savedata: string[]; back
   const byTeamName = new Map(nfl.map((a) => [`${normTeam(a.team)}|${normName(a.name)}`, a]));
   const byName = new Map<string, Athlete | null>(); for (const a of nfl) { const k = normName(a.name); byName.set(k, byName.has(k) ? null : a); }
   const unmatched: Array<{ r: RosterSave; row: RosterSave['rows'][number] }> = [];
-  for (const r of rosters) for (const row of r.rows) {
+  // one ESPN player per roster row: team matches first, then name-only matches for players not yet taken (two
+  // different players can share a name, e.g. a veteran free agent and a rookie)
+  const taken = new Map<string, Set<string>>(); const takenIn = (r: RosterSave) => taken.get(r.dir) ?? taken.set(r.dir, new Set()).get(r.dir)!;
+  for (const pass of ['team', 'name'] as const) for (const r of rosters) for (const row of r.rows) {
+    if (rosterKey.has(`${r.dir}#${row.i}`)) continue;
     const n = normName(`${row.first} ${row.last}`), t = normTeam(row.team), team = TEAM_ALIASES[t] ?? t;
-    const a = byTeamName.get(`${team}|${n}`) ?? byName.get(n) ?? undefined;
-    if (a) { const key = `nfl:${a.id}`; want.set(key, a); rosterKey.set(`${r.dir}#${row.i}`, key); noteName(row.first, row.last, key); } else unmatched.push({ r, row });
+    const a = pass === 'team' ? byTeamName.get(`${team}|${n}`) : byName.get(n) ?? undefined;
+    if (a && !takenIn(r).has(`nfl:${a.id}`)) { const key = `nfl:${a.id}`; takenIn(r).add(key); want.set(key, a); rosterKey.set(`${r.dir}#${row.i}`, key); noteName(row.first, row.last, key); }
   }
+  for (const r of rosters) for (const row of r.rows) if (!rosterKey.has(`${r.dir}#${row.i}`)) unmatched.push({ r, row });
   log(`  ${rosterKey.size} roster players matched on team rosters; searching for ${unmatched.length} more (free agents and others)...`);
   await pool(unmatched, 3, async ({ r, row }) => {
-    const hits = (await espn.search(`${row.first} ${row.last}`, 'nfl')).filter((a) => normName(a.name) === normName(`${row.first} ${row.last}`));
-    if (hits.length !== 1) return;
-    const key = `nfl:${hits[0]!.id}`; want.set(key, hits[0]!); rosterKey.set(`${r.dir}#${row.i}`, key); noteName(row.first, row.last, key);
+    const full = `${row.first} ${row.last}`;
+    let hits = (await espn.search(full, 'nfl')).filter((a) => normName(a.name) === normName(full)), league = 'nfl';
+    if (!hits.length) { hits = (await espn.search(full, 'college-football')).filter((a) => normName(a.name) === normName(full)); league = 'cfb'; } // no NFL photo: his college one
+    if (hits.length !== 1 || takenIn(r).has(`${league}:${hits[0]!.id}`)) return;
+    const key = `${league}:${hits[0]!.id}`; takenIn(r).add(key); want.set(key, hits[0]!); rosterKey.set(`${r.dir}#${row.i}`, key); noteName(row.first, row.last, key);
   }, (d) => log(`    ${d} / ${unmatched.length}`));
   log(`  roster players with an ESPN photo: ${rosterKey.size}`);
 
@@ -180,9 +189,19 @@ export async function runPortraits(o: { usrdir: string; savedata: string[]; back
   // ---- saves ----
   const stamp = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
   const backupSave = (d: string) => { const b = join(backupDir, 'saves', `${d.split(/[\\/]/).pop()}-${stamp}`); mkdirSync(b, { recursive: true }); cpSync(d, b, { recursive: true }); };
+  const ours = new Set(Object.values(state.ids));
   for (const r of rosters) {
-    const p = r.tdb.table('PLAY'); let n = 0;
+    const p = r.tdb.table('PLAY'); let n = 0, cleared = 0;
     for (const row of r.rows) { const id = idOf(rosterKey.get(`${r.dir}#${row.i}`)); if (id !== undefined && Number(p.get(row.i, 'PSXP')) !== id) { p.set(row.i, 'PSXP', id); n++; } }
+    // players without their own photo: portrait 0 (the created-player face) when the one they point at is shared,
+    // belongs to someone else's photo, or is a 2013 face on a player who was not in the league in 2013
+    const uses = new Map<number, number>(); for (const row of r.rows) { const v = Number(p.get(row.i, 'PSXP')); uses.set(v, (uses.get(v) ?? 0) + 1); }
+    for (const row of r.rows) {
+      if (idOf(rosterKey.get(`${r.dir}#${row.i}`)) !== undefined) continue;
+      const v = Number(p.get(row.i, 'PSXP')); if (v === 0) continue;
+      if (uses.get(v)! > 1 || ours.has(v) || Number(p.get(row.i, 'PYRP')) < 13) { p.set(row.i, 'PSXP', 0); cleared++; n++; }
+    }
+    if (cleared) log(`${r.dir.split(/[\\/]/).pop()}: ${cleared} players without their own photo set to the default face`);
     if (!n) continue;
     const usr = readFileSync(join(r.dir, 'USR-DATA')); backupSave(r.dir);
     writeFileSync(join(r.dir, 'USR-DATA'), serializeTdb(r.tdb, { padTo: usr.length }));

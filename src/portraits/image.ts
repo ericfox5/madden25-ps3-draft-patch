@@ -28,7 +28,28 @@ function sample(img: Rgba, x: number, y: number, out: number[]) {
   }
 }
 // box-filtered resample (several samples per destination pixel when shrinking)
+// ESPN headshots are all 600x436 with the same camera framing, so they get one fixed scale with the photo's bottom
+// edge on the portrait's bottom edge, centred (measuring the head goes wrong with big hair). Other photos are
+// fitted by head width.
+export const FRAMING_VERSION = 2;
+const ESPN = { w: 600, h: 436, scale: 0.48 };
 export function framePortrait(src: Rgba): Rgba {
+  if (src.w === ESPN.w && src.h === ESPN.h) return place(src, ESPN.scale, (x) => ESPN.w / 2 + (x - SIZE / 2) / ESPN.scale, (y) => ESPN.h - (SIZE - y) / ESPN.scale);
+  return fitByHead(src);
+}
+function place(src: Rgba, s: number, sxOf: (x: number) => number, syOf: (y: number) => number): Rgba {
+  const out: Rgba = { w: SIZE, h: SIZE, px: new Uint8Array(SIZE * SIZE * 4) };
+  const n = Math.max(1, Math.min(4, Math.ceil(1 / s))), acc = [0, 0, 0, 0], tmp = [0, 0, 0, 0];
+  for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
+    acc[0] = acc[1] = acc[2] = acc[3] = 0;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { sample(src, sxOf(x + (i + 0.5) / n - 0.5), syOf(y + (j + 0.5) / n - 0.5), tmp); for (let k = 0; k < 4; k++) acc[k]! += tmp[k]!; }
+    const a = acc[3]! / (n * n), o = (y * SIZE + x) * 4;
+    out.px[o + 3] = Math.round(a * 255);
+    if (a > 0) for (let k = 0; k < 3; k++) out.px[o + k] = Math.min(255, Math.round(acc[k]! / (n * n) / a));
+  }
+  return out;
+}
+function fitByHead(src: Rgba): Rgba {
   const top = topRow(src); if (top < 0) throw new Error('empty photo');
   // scale so the head is HEAD_WIDTH wide 40 px (in the result) below the top of the head; two passes settle it
   let s = 0.5; for (let i = 0; i < 3; i++) { const m = widthAt(src, top + 40 / s).w; if (m > 0) s = HEAD_WIDTH / m; }
